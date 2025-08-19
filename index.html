@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>COD Zombies Style FPS</title>
+<style>
+body { margin: 0; overflow: hidden; background: #87ceeb; }
+canvas { display: block; }
+#instructions {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  color: white;
+  font-size: 24px;
+  font-family: Arial, sans-serif;
+  text-align: center;
+}
+#hud {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  color: white;
+  font-family: Arial, sans-serif;
+  font-size: 18px;
+}
+#round {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  color: white;
+  font-family: Arial;
+  font-size: 18px;
+}
+</style>
+</head>
+<body>
+<div id="instructions">Click to Play</div>
+<div id="hud">Health: 100 | Ammo: 10 | Score: 0</div>
+<div id="round">Round: 1</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/PointerLockControls.js"></script>
+
+<script>
+// --- Scene Setup ---
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+// --- Lighting ---
+const ambient = new THREE.AmbientLight(0xffffff, 0.4);
+scene.add(ambient);
+const sun = new THREE.DirectionalLight(0xffffff,1);
+sun.position.set(50,100,50);
+sun.castShadow = true;
+sun.shadow.mapSize.width = 2048;
+sun.shadow.mapSize.height = 2048;
+scene.add(sun);
+
+// --- PointerLock Controls ---
+const controls = new THREE.PointerLockControls(camera, document.body);
+document.getElementById('instructions').addEventListener('click', ()=>controls.lock());
+controls.addEventListener('lock', ()=>document.getElementById('instructions').style.display='none');
+controls.addEventListener('unlock', ()=>document.getElementById('instructions').style.display='');
+scene.add(controls.getObject());
+camera.position.y = 1.6;
+
+// --- Ground ---
+const groundGeo = new THREE.PlaneGeometry(200,200);
+const groundMat = new THREE.MeshStandardMaterial({color:0x808080});
+const ground = new THREE.Mesh(groundGeo,groundMat);
+ground.rotation.x = -Math.PI/2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+// --- Buildings ---
+const buildings = [];
+for(let i=0;i<10;i++){
+  const geo = new THREE.BoxGeometry(Math.random()*8+5,Math.random()*20+10,Math.random()*8+5);
+  const mat = new THREE.MeshStandardMaterial({color:0x555555});
+  const b = new THREE.Mesh(geo,mat);
+  b.position.set((Math.random()-0.5)*100,geo.parameters.height/2,(Math.random()-0.5)*100);
+  b.castShadow = b.receiveShadow = true;
+  scene.add(b);
+  buildings.push(b);
+}
+
+// --- Player Gun ---
+const gun = new THREE.Group();
+const barrel = new THREE.Mesh(new THREE.BoxGeometry(0.1,0.1,1), new THREE.MeshStandardMaterial({color:0x222222}));
+barrel.position.set(0,0,-0.5);
+const handle = new THREE.Mesh(new THREE.BoxGeometry(0.1,0.3,0.1), new THREE.MeshStandardMaterial({color:0x333333}));
+handle.position.set(0,-0.15,-0.2);
+gun.add(barrel); gun.add(handle);
+gun.position.set(0,-0.2,-1);
+camera.add(gun);
+gun.traverse(c=>c.castShadow=true);
+
+// --- Player Stats ---
+let health = 100;
+let ammo = 10;
+let score = 0;
+let roundNum = 1;
+const hud = document.getElementById('hud');
+const roundText = document.getElementById('round');
+function updateHUD(){ hud.innerText=`Health: ${health} | Ammo: ${ammo} | Score: ${score}`; }
+function updateRound(){ roundText.innerText=`Round: ${roundNum}`; }
+
+// --- Controls ---
+const keys = {};
+document.addEventListener('keydown', e=>keys[e.code]=true);
+document.addEventListener('keyup', e=>keys[e.code]=false);
+let verticalVelocity=0; let canJump=false; const gravity=9.8;
+
+// --- Bullets ---
+const bullets = [];
+function shoot(){
+  if(ammo<=0) return;
+  ammo--; updateHUD();
+  const bulletGeo = new THREE.SphereGeometry(0.05,8,8);
+  const bulletMat = new THREE.MeshStandardMaterial({color:0xffff00});
+  const bullet = new THREE.Mesh(bulletGeo,bulletMat);
+  bullet.position.copy(camera.position);
+  bullet.velocity = new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion).multiplyScalar(50);
+  bullets.push(bullet);
+  scene.add(bullet);
+  // gun recoil
+  gun.position.y -= 0.05;
+  setTimeout(()=>gun.position.y += 0.05, 50);
+  // gunshot sound
+  const audio = new Audio('https://www.soundjay.com/mechanical/sounds/gunshot-01.mp3');
+  audio.play();
+}
+document.addEventListener('click', shoot);
+document.addEventListener('keydown', e=>{
+  if(e.code==='KeyR'){ ammo=10; updateHUD(); }
+});
+
+// --- Right Click Aim ---
+let aiming=false;
+document.addEventListener('mousedown', (e)=>{ if(e.button===2) aiming=true; });
+document.addEventListener('mouseup', (e)=>{ if(e.button===2) aiming=false; });
+document.addEventListener('contextmenu', e=>e.preventDefault());
+
+// --- Zombies ---
+class Zombie{
+  constructor(pos){
+    this.group = new THREE.Group();
+    // Torso & Head
+    this.torso = new THREE.Mesh(new THREE.CylinderGeometry(0.3,0.3,1,8), new THREE.MeshStandardMaterial({color:0x00aa00}));
+    this.torso.position.y=1; this.group.add(this.torso);
+    this.head = new THREE.Mesh(new THREE.SphereGeometry(0.25,8,8), new THREE.MeshStandardMaterial({color:0x00ff00}));
+    this.head.position.y=1.75; this.group.add(this.head);
+    // Arms
+    this.leftArm = new THREE.Mesh(new THREE.CylinderGeometry(0.1,0.1,0.8,8), new THREE.MeshStandardMaterial({color:0x00aa00}));
+    this.leftArm.position.set(-0.4,1.3,0); this.leftArm.rotation.z=Math.PI/8;
+    this.rightArm = this.leftArm.clone(); this.rightArm.position.x=0.4; this.rightArm.rotation.z=-Math.PI/8;
+    this.group.add(this.leftArm,this.rightArm);
+    // Legs
+    this.leftLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.12,0.12,1,8), new THREE.MeshStandardMaterial({color:0x00aa00}));
+    this.leftLeg.position.set(-0.15,0.5,0);
+    this.rightLeg = this.leftLeg.clone(); this.rightLeg.position.x=0.15;
+    this.group.add(this.leftLeg,this.rightLeg);
+
+    this.group.position.copy(pos);
+    scene.add(this.group);
+    this.group.traverse(c=>{ c.castShadow=c.receiveShadow=true; });
+    this.health=50; 
+    this.walkAngle=0;
+    this.dead=false;
+  }
+
+  update(delta){
+    if(this.dead) return;
+    const playerPos = controls.getObject().position.clone();
+    const dir = playerPos.clone().sub(this.group.position);
+    const distance = dir.length();
+    if(distance>0.1){
+      dir.normalize();
+      this.group.position.add(dir.multiplyScalar(delta*2));
+
+      // Walking animation: swing arms & legs
+      this.walkAngle += delta*5;
+      this.leftArm.rotation.x = Math.sin(this.walkAngle)*0.5;
+      this.rightArm.rotation.x = -Math.sin(this.walkAngle)*0.5;
+      this.leftLeg.rotation.x = -Math.sin(this.walkAngle)*0.5;
+      this.rightLeg.rotation.x = Math.sin(this.walkAngle)*0.5;
+    }
+  }
+
+  die(){
+    this.dead=true;
+    // Ragdoll: fall forward
+    const fallInterval = setInterval(()=>{
+      this.group.rotation.x += 0.02;
+      this.group.position.y -= 0.02;
+      if(this.group.position.y<0){ clearInterval(fallInterval); }
+    },16);
+  }
+}
+
+// --- Spawn Zombies ---
+let zombies = [];
+function spawnWave(n){
+  for(let i=0;i<n;i++){
+    const x=(Math.random()-0.5)*50;
+    const z=(Math.random()-0.5)*50;
+    const zmb = new Zombie(new THREE.Vector3(x,0,z));
+    zombies.push(zmb);
+    const audio = new Audio('https://www.soundjay.com/human/sounds/zombie-01.mp3');
+    audio.play();
+  }
+}
+
+// --- Start Wave ---
+spawnWave(roundNum*5);
+
+// --- Animate ---
+function animate(){
+  requestAnimationFrame(animate);
+  const delta=0.016; // fixed delta
+
+  // Player movement
+  if(keys['KeyW']) controls.moveForward(5*delta);
+  if(keys['KeyS']) controls.moveForward(-5*delta);
+  if(keys['KeyA']) controls.moveRight(-5*delta);
+  if(keys['KeyD']) controls.moveRight(5*delta);
+  if(keys['Space'] && canJump){ verticalVelocity=5; canJump=false; }
+  verticalVelocity-=gravity*delta;
+  controls.getObject().position.y+=verticalVelocity*delta;
+  if(controls.getObject().position.y<=1.6){ verticalVelocity=0; controls.getObject().position.y=1.6; canJump=true; }
+
+  // Aiming
+  if(aiming){ camera.fov=THREE.MathUtils.lerp(camera.fov,50,0.1); gun.position.lerp(new THREE.Vector3(0,-0.15,-0.5),0.1); }
+  else{ camera.fov=THREE.MathUtils.lerp(camera.fov,75,0.1); gun.position.lerp(new THREE.Vector3(0,-0.2,-1),0.1); }
+  camera.updateProjectionMatrix();
+
+  // Update bullets
+  for(let i=bullets.length-1;i>=0;i--){
+    const b = bullets[i];
+    b.position.add(b.velocity.clone().multiplyScalar(delta));
+    if(b.position.length()>300){ scene.remove(b); bullets.splice(i,1); continue; }
+
+    // Damage zombies
+    for(const z of zombies){
+      if(!z.dead && b.position.distanceTo(z.group.position)<1){
+        z.health-=25;
+        scene.remove(b); bullets.splice(i,1);
+        if(z.health<=0){ z.die(); score+=10; updateHUD(); }
+        break;
+      }
+    }
+  }
+
+  // Update zombies
+  zombies.forEach(z=>z.update(delta));
+
+  // Check wave cleared
+  if(zombies.every(z=>z.dead)){
+    roundNum++; updateRound();
+    spawnWave(roundNum*5);
+  }
+
+  renderer.render(scene,camera);
+}
+animate();
+
+// --- Resize ---
+window.addEventListener('resize', ()=>{
+  camera.aspect = window.innerWidth/window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+</body>
+</html>
